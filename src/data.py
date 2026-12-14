@@ -30,15 +30,35 @@ UNIVERSE: dict[str, str] = {
 }
 
 
-def download_prices(tickers: list[str], start: str, end: str) -> pd.DataFrame:
+def download_prices(tickers: list[str], start: str, end: str, retries: int = 4, pause: float = 3.0) -> pd.DataFrame:
     """Download dividend- and split-adjusted daily closing prices from Yahoo Finance.
 
-    Returns a DataFrame indexed by date with one column per ticker.
+    Yahoo rate-limits batch requests, so random tickers can come back empty. Any
+    ticker with no data is retried, sequentially and after a growing pause, up to
+    `retries` more times. Tickers that still fail are left out of the result.
+
+    Returns a DataFrame indexed by date with one column per successfully downloaded ticker.
     """
+    import time
+
     import yfinance as yf
 
-    prices = yf.download(tickers, start=start, end=end, auto_adjust=True, progress=False)["Close"]
-    return prices[tickers]
+    got: dict[str, pd.Series] = {}
+    remaining = list(tickers)
+    for attempt in range(retries + 1):
+        if not remaining:
+            break
+        if attempt:
+            time.sleep(pause * attempt)
+            print(f"Retry {attempt}: {remaining}")
+        data = yf.download(remaining, start=start, end=end, auto_adjust=True, progress=False, threads=False)["Close"]
+        if isinstance(data, pd.Series):
+            data = data.to_frame(remaining[0])
+        for t in remaining:
+            if t in data.columns and data[t].notna().any():
+                got[t] = data[t]
+        remaining = [t for t in remaining if t not in got]
+    return pd.DataFrame(got)[[t for t in tickers if t in got]]
 
 
 def clean_prices(prices: pd.DataFrame, max_missing_frac: float = 0.01) -> pd.DataFrame:
