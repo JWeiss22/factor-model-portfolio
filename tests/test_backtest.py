@@ -3,7 +3,7 @@ import pandas as pd
 import pytest
 
 from src.backtest import max_drawdown, month_end_positions, run_backtest
-from src.covariance import factor_covariance, sample_covariance
+from src.covariance import factor_covariance, ledoit_wolf_covariance, sample_covariance
 from src.portfolio import equal_weights, min_variance_weights, min_variance_weights_long_only
 
 
@@ -42,6 +42,22 @@ def test_factor_covariance_positive_definite_when_T_less_than_N():
     R = factor_returns(n_days=20, n_assets=40)
     assert np.linalg.matrix_rank(sample_covariance(R)) < 40
     assert np.linalg.eigvalsh(factor_covariance(R, 3).matrix).min() > 0
+
+
+def test_ledoit_wolf_matches_scikit_learn():
+    sklearn_cov = pytest.importorskip("sklearn.covariance")
+    R = factor_returns(n_days=300, n_assets=30)
+    ours, delta = ledoit_wolf_covariance(R)
+    ref, ref_delta = sklearn_cov.ledoit_wolf(R)
+    assert np.allclose(ours, ref)
+    assert np.isclose(delta, ref_delta)
+
+
+def test_ledoit_wolf_is_positive_definite_and_shrinks_more_with_less_data():
+    _, delta_long = ledoit_wolf_covariance(factor_returns(n_days=2000, n_assets=40))
+    short, delta_short = ledoit_wolf_covariance(factor_returns(n_days=30, n_assets=40))
+    assert np.linalg.eigvalsh(short).min() > 0          # invertible even with T < N
+    assert 0 <= delta_long < delta_short <= 1           # fewer days -> noisier S -> more shrinkage
 
 
 # ---------------------------------------------------------------- weights

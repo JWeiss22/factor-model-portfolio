@@ -42,7 +42,15 @@ $$\boldsymbol{\Sigma}_{\text{factor}} = \mathbf{B}\mathbf{F}\mathbf{B}^\top + \m
 
 So each stock's total variance matches the sample, but all residual cross-covariances are set to zero. That is the assumption that removes the estimation noise. With every $d_i > 0$, $\boldsymbol{\Sigma}_{\text{factor}}$ is positive definite (for any $\mathbf{x} \ne 0$, $\mathbf{x}^\top\mathbf{B}\mathbf{F}\mathbf{B}^\top\mathbf{x} \ge 0$ and $\mathbf{x}^\top\mathbf{D}\mathbf{x} > 0$), so it is always invertible, even when $T < N$.
 
-### 3. Minimum-variance weights
+### 3. Ledoit–Wolf shrinkage covariance
+
+A third estimator pulls the sample covariance $\mathbf{S}$ towards a simple, stable target instead of imposing a factor structure:
+
+$$\boldsymbol{\Sigma}_{\text{LW}} = \delta\,\mu\mathbf{I} + (1-\delta)\,\mathbf{S}, \qquad \mu = \operatorname{tr}(\mathbf{S})/N.$$
+
+$\mu\mathbf{I}$ (every stock has the average variance, no correlations) is badly biased but has no estimation noise; $\mathbf{S}$ is unbiased but noisy. The intensity $\delta \in [0, 1]$ is chosen from the data to minimise the expected squared Frobenius distance to the true covariance (Ledoit and Wolf, 2004): it grows when $\mathbf{S}$ is noisy (few days per stock) and shrinks when $\mathbf{S}$ is far from the target. The implementation in `src/covariance.py` is checked against scikit-learn in the tests.
+
+### 4. Minimum-variance weights
 
 Minimise the predicted variance $\mathbf{w}^\top\boldsymbol{\Sigma}\mathbf{w}$ subject to $\mathbf{1}^\top\mathbf{w} = 1$. Setting the gradient of the Lagrangian $\mathbf{w}^\top\boldsymbol{\Sigma}\mathbf{w} - \gamma(\mathbf{1}^\top\mathbf{w} - 1)$ to zero gives $2\boldsymbol{\Sigma}\mathbf{w} = \gamma\mathbf{1}$, so $\mathbf{w} \propto \boldsymbol{\Sigma}^{-1}\mathbf{1}$, and normalising:
 
@@ -50,9 +58,9 @@ $$\mathbf{w}^* = \frac{\boldsymbol{\Sigma}^{-1}\mathbf{1}}{\mathbf{1}^\top\bolds
 
 This allows short positions. A **long-only** version adds $w_i \ge 0$; it has no closed form, so it is solved as a quadratic programme (SciPy SLSQP with the exact gradient $2\boldsymbol{\Sigma}\mathbf{w}$).
 
-### 4. Out-of-sample backtest
+### 5. Out-of-sample backtest
 
-- **Rebalancing:** at the close of the last trading day of each month, estimate both covariances from the previous **504 trading days (about 2 years)** only, and set new weights.
+- **Rebalancing:** at the close of the last trading day of each month, estimate all three covariances from the previous **504 trading days (about 2 years)** only, and set new weights.
 - **Holding:** hold from the next trading day to the next month-end, buy-and-hold (weights drift with prices). Every return the portfolio earns therefore comes strictly after all the data used to choose it; `tests/test_backtest.py::test_no_look_ahead` checks this by changing future returns and confirming past weights do not change.
 - **Benchmark:** equal weight, rebalanced back to $1/N$ monthly.
 - **Turnover:** $\sum_i |w^{\text{new}}_i - w^{\text{drifted}}_i|$ at each rebalance.
@@ -85,8 +93,10 @@ Out of sample 2012-02-01 to 2026-08-31 (3666 days), 43 stocks, 504-day window, m
 | Equal weight | 16.0% | 15.0% | 1.06 | 1.07 | 34.0% | 0.04 |
 | Min-var, sample cov | 9.1% | 13.0% | 0.73 | 0.77 | 31.3% | 0.44 |
 | Min-var, factor cov (k=5) | 6.6% | 14.2% | 0.52 | 0.55 | 34.0% | 0.36 |
+| Min-var, Ledoit-Wolf | 9.4% | 12.8% | 0.76 | 0.80 | 31.4% | 0.37 |
 | Min-var long-only, sample cov | 9.5% | 12.8% | 0.77 | 0.79 | 31.4% | 0.15 |
 | Min-var long-only, factor cov (k=5) | 8.9% | 13.0% | 0.72 | 0.73 | 33.0% | 0.14 |
+| Min-var long-only, Ledoit-Wolf | 9.8% | 12.7% | 0.80 | 0.82 | 31.4% | 0.15 |
 
 **Sensitivity to the number of factors k**
 
@@ -109,13 +119,22 @@ Out of sample 2012-02-01 to 2026-08-31 (3666 days), 43 stocks, 504-day window, m
 |---|---:|---:|---:|
 | 252 / Min-var, sample cov | 12.7% | 0.87 | 0.86 |
 | 252 / Min-var, factor cov (k=5) | 13.3% | 0.76 | 0.58 |
+| 252 / Min-var, Ledoit-Wolf | 12.3% | 0.93 | 0.61 |
 | 504 / Min-var, sample cov | 13.0% | 0.73 | 0.44 |
 | 504 / Min-var, factor cov (k=5) | 14.2% | 0.52 | 0.36 |
+| 504 / Min-var, Ledoit-Wolf | 12.8% | 0.76 | 0.37 |
 | 756 / Min-var, sample cov | 13.4% | 0.75 | 0.32 |
 | 756 / Min-var, factor cov (k=5) | 14.9% | 0.56 | 0.30 |
+| 756 / Min-var, Ledoit-Wolf | 13.3% | 0.77 | 0.28 |
 <!-- RESULTS:END -->
 
-[INTERPRETATION]
+**Interpretation.** Minimum-variance portfolios lower realised volatility against equal weight (15.0%) with every estimator. Ledoit–Wolf shrinkage gives the lowest: 12.8% with shorts allowed and 12.7% long-only (15% below equal weight), against 13.0% and 12.8% for the sample covariance. The PCA factor covariance does worst: 14.2% with shorts allowed and 13.0% long-only.
+
+Two checks point to the same reason. Volatility falls steadily as k rises (16.4% at k = 1 to 13.8% at k = 10) without reaching the sample covariance's 13.0%, so the residual correlations the factor model sets to zero are real structure, not noise. The gap also narrows as the window shortens (1.5 percentage points at 3 years, 1.2 at 2 years, 0.6 at 1 year). That is expected if the factor model's benefit is lower estimation error, which matters most with few observations per parameter. With about 12 daily observations per stock in a 2-year window, the sample covariance of 43 stocks is already estimated well enough.
+
+**Ledoit–Wolf.** The estimated shrinkage intensity is small, δ = 0.039 on average (range 0.017–0.085), so the optimal estimator stays close to the sample covariance. Together with the k sweep, this locates the factor model's problem: with two years of data the sample covariance has little noise to remove, so a light correction helps, while the factor model's strong structure adds more bias than it removes noise. The margin of Ledoit–Wolf over the sample covariance is small (0.1–0.2 percentage points) and has not been tested for statistical significance.
+
+The long-only constraint helps every estimator: lower volatility, a higher Sharpe ratio and about a third of the turnover, consistent with the constraint acting as regularisation on extreme weights (Jagannathan and Ma, 2003). Equal weight has the highest return and Sharpe ratio (1.06), which reflects the survivorship-biased universe rather than a weakness of minimum variance; volatility is the quantity this test compares.
 
 ![Cumulative returns](figures/cumulative_returns.png)
 
@@ -126,12 +145,12 @@ Out of sample 2012-02-01 to 2026-08-31 (3666 days), 43 stocks, 504-day window, m
 **Done**
 - Data pipeline (download, cleaning, returns)
 - PCA factor extraction with loadings, factor returns and explained variance
-- Factor-model covariance $\mathbf{B}\mathbf{F}\mathbf{B}^\top + \mathbf{D}$
+- Factor-model covariance $\mathbf{B}\mathbf{F}\mathbf{B}^\top + \mathbf{D}$ and Ledoit–Wolf shrinkage covariance
 - Minimum-variance portfolios (shorts allowed and long-only), rebalanced monthly out of sample against equal weight, after costs
 - Unit tests: factor recovery, positive definiteness, weights summing to 1, optimality, no look-ahead, buy-and-hold accounting
 
 **Next**
-- Ledoit–Wolf shrinkage covariance as a third estimator
+- Time-varying covariance (shrinkage combined with GARCH-type volatility models)
 - Survivorship-free universe from point-in-time index membership
 - Risk-free rate in the Sharpe ratio
 
@@ -151,7 +170,7 @@ python run_backtest.py --synthetic   # same pipeline on synthetic data, no downl
 ```
 src/data.py              stock universe, price download, cleaning, log returns
 src/pca.py               PCA factor extraction
-src/covariance.py        sample and factor-model covariance
+src/covariance.py        sample, factor-model and Ledoit–Wolf covariance
 src/portfolio.py         minimum-variance weights (closed form and long-only)
 src/backtest.py          rolling monthly backtest, costs and performance metrics
 run_backtest.py          runs the comparison and writes tables and figures

@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from src.backtest import performance, run_backtest
-from src.covariance import factor_covariance, sample_covariance
+from src.covariance import factor_covariance, ledoit_wolf_covariance, sample_covariance
 from src.data import UNIVERSE, clean_prices, download_prices
 from src.portfolio import equal_weights, min_variance_weights, min_variance_weights_long_only
 
@@ -29,7 +29,7 @@ COST_BPS = 10.0                           # trading cost per unit of turnover
 
 # Chart colours (benchmark in neutral grey; strategies in fixed categorical order)
 INK, INK_2, GRID = "#191919", "#666666", "#e7e7e7"
-GREY, BLUE, ORANGE = "#8a8a8a", "#257de0", "#f47230"
+GREY, BLUE, ORANGE, AQUA = "#8a8a8a", "#257de0", "#f47230", "#00b894"
 
 
 # ---------------------------------------------------------------- data
@@ -83,12 +83,19 @@ def mv_factor(window: np.ndarray, k: int = K, long_only: bool = False) -> np.nda
     return min_variance_weights_long_only(cov) if long_only else min_variance_weights(cov)
 
 
+def mv_lw(window: np.ndarray, long_only: bool = False) -> np.ndarray:
+    cov, _ = ledoit_wolf_covariance(window)
+    return min_variance_weights_long_only(cov) if long_only else min_variance_weights(cov)
+
+
 STRATEGIES = {
     "Equal weight": ew,
     "Min-var, sample cov": mv_sample,
     f"Min-var, factor cov (k={K})": mv_factor,
+    "Min-var, Ledoit-Wolf": mv_lw,
     "Min-var long-only, sample cov": partial(mv_sample, long_only=True),
     f"Min-var long-only, factor cov (k={K})": partial(mv_factor, long_only=True),
+    "Min-var long-only, Ledoit-Wolf": partial(mv_lw, long_only=True),
 }
 
 
@@ -127,6 +134,8 @@ def plot_cumulative(results: dict, path: Path):
         f"Min-var, factor cov (k={K})": (ORANGE, "-"),
         "Min-var long-only, sample cov": (BLUE, "--"),
         f"Min-var long-only, factor cov (k={K})": (ORANGE, "--"),
+        "Min-var, Ledoit-Wolf": (AQUA, "-"),
+        "Min-var long-only, Ledoit-Wolf": (AQUA, "--"),
     }
     fig, ax = plt.subplots(figsize=(10, 5))
     for name, res in results.items():
@@ -146,10 +155,11 @@ def plot_cumulative(results: dict, path: Path):
     plt.close(fig)
 
 
-def plot_k_sensitivity(ks, factor_vols, sample_vol, ew_vol, path: Path):
+def plot_k_sensitivity(ks, factor_vols, sample_vol, lw_vol, ew_vol, path: Path):
     fig, ax = plt.subplots(figsize=(8, 4.5))
     ax.plot(ks, np.array(factor_vols) * 100, "o-", color=ORANGE, linewidth=2, markersize=7, label="Min-var, factor cov")
     ax.axhline(sample_vol * 100, color=BLUE, linewidth=2, label="Min-var, sample cov")
+    ax.axhline(lw_vol * 100, color=AQUA, linewidth=2, label="Min-var, Ledoit-Wolf")
     ax.axhline(ew_vol * 100, color=GREY, linewidth=2, label="Equal weight")
     ax.set_xticks(ks)
     ax.set_xlabel("Number of factors k", color=INK_2)
@@ -198,12 +208,14 @@ def main():
     (ROOT / "results" / f"k_sensitivity{tag}.md").write_text(
         "Min-var with factor covariance, shorts allowed, after costs.\n\n" + fmt_table(k_table) + "\n")
     plot_k_sensitivity(ks, k_table["Ann. volatility"], table.loc["Min-var, sample cov", "Ann. volatility"],
+                       table.loc["Min-var, Ledoit-Wolf", "Ann. volatility"],
                        table.loc["Equal weight", "Ann. volatility"], ROOT / "figures" / f"k_sensitivity{tag}.png")
 
     # 3. Sensitivity to look-back window (shorts allowed)
     w_rows = {}
     for window in (252, 504, 756):
-        for name, f in [("Min-var, sample cov", mv_sample), (f"Min-var, factor cov (k={K})", mv_factor)]:
+        for name, f in [("Min-var, sample cov", mv_sample), (f"Min-var, factor cov (k={K})", mv_factor),
+                        ("Min-var, Ledoit-Wolf", mv_lw)]:
             w_rows[(window, name)] = performance(run_backtest(returns, f, window=window, cost_bps=COST_BPS))
     w_table = pd.DataFrame(w_rows).T
     w_table.index.names = ["Window (days)", "Strategy"]
@@ -222,6 +234,13 @@ def main():
         if start in text and end in text:
             text = text[: text.index(start)] + block + text[text.index(end) + len(end):]
             readme.write_text(text)
+
+    # Average Ledoit-Wolf shrinkage intensity across rebalance dates (headline window)
+    from src.backtest import month_end_positions
+    R = returns.to_numpy()
+    deltas = [ledoit_wolf_covariance(R[i - WINDOW + 1 : i + 1])[1]
+              for i in month_end_positions(returns.index) if WINDOW - 1 <= i < len(R) - 1]
+    print(f"Ledoit-Wolf shrinkage intensity: mean {np.mean(deltas):.3f}, range {min(deltas):.3f}-{max(deltas):.3f}")
 
     # Console summary
     pd.set_option("display.width", 160)

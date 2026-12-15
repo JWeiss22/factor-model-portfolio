@@ -10,6 +10,37 @@ def sample_covariance(returns: np.ndarray) -> np.ndarray:
     return np.cov(returns, rowvar=False, ddof=1)
 
 
+def ledoit_wolf_covariance(returns: np.ndarray) -> tuple[np.ndarray, float]:
+    """Ledoit-Wolf (2004) shrinkage of the sample covariance towards a scaled identity.
+
+    Sigma_LW = delta * mu * I + (1 - delta) * S, where
+        S     = X^T X / T, the sample covariance of the demeaned T x N returns X,
+        mu    = tr(S) / N, the average variance (so mu * I has the right overall scale),
+        delta = the shrinkage intensity in [0, 1] that minimises the expected squared
+                Frobenius distance between Sigma_LW and the true covariance.
+
+    With <A, B> = tr(A B^T) / N and ||A||^2 = <A, A>, the estimated optimal intensity is
+        d^2   = ||S - mu I||^2                            (how far S is from the target)
+        b^2   = min(d^2, (1/T^2) sum_t ||x_t x_t^T - S||^2)  (sampling noise in S)
+        delta = b^2 / d^2.
+    Noisy S (large b^2) or S already close to the target (small d^2) push delta up.
+
+    Returns the shrunk covariance and delta.
+    """
+    X = returns - returns.mean(axis=0)
+    T, N = X.shape
+    S = X.T @ X / T
+    mu = np.trace(S) / N
+    target = mu * np.eye(N)
+
+    d2 = np.sum((S - target) ** 2) / N
+    # sum_t ||x_t x_t^T - S||_F^2 = sum_t ||x_t||^4 - T ||S||_F^2
+    b2_bar = (np.sum(np.sum(X**2, axis=1) ** 2) - T * np.sum(S**2)) / (N * T**2)
+    b2 = min(b2_bar, d2)
+    delta = b2 / d2 if d2 > 0 else 1.0
+    return delta * target + (1 - delta) * S, float(delta)
+
+
 @dataclass
 class FactorCovariance:
     """Factor-model covariance Sigma = B F B^T + D.
